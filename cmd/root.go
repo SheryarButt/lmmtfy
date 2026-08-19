@@ -39,7 +39,10 @@ var rootCmd = &cobra.Command{
 	Long: `LMMTFY is a tool for mirroring Helm charts and container images.
 It can mirror entire Helm charts with their dependencies and all referenced images,
 or individual container images.`,
-	SilenceUsage: true,
+	// Errors are reported once, by main. Cobra would otherwise print the error
+	// as well, and every failure would appear twice.
+	SilenceUsage:  true,
+	SilenceErrors: true,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := configureLogging(); err != nil {
 			return err

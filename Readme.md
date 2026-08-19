@@ -20,12 +20,17 @@ A Go-native tool for mirroring Helm charts and container images to private regis
 ## Prerequisites
 
 - Go 1.21 or later (to build from source)
-- Helm 3.8 or later (3.8 introduced OCI registry support)
+- Helm 3.8 or later for OCI registries, and 3.13 or later to use the
+  `plainHTTPRegistries` and `insecureTLSRegistries` options, which pass helm's
+  `--plain-http` and `--insecure-skip-tls-verify` flags. Earlier versions reject
+  those flags as unknown.
 - Skopeo, or Docker
 
 Either copier works, but they are not equivalent: skopeo copies the manifest as
 published and so preserves every architecture, while Docker resolves an image to
 a single platform. LMMTFY prefers skopeo and warns when it falls back to Docker.
+Skopeo has no Windows build, so on Windows the Docker copier is the only option
+and multi-architecture manifests cannot be preserved.
 
 ## Installation
 
@@ -45,7 +50,10 @@ go install github.com/sheryarbutt/lmmtfy@latest
 
 ### Download Binary
 
-Download the latest binary from the [releases page](https://github.com/sheryarbutt/lmmtfy/releases).
+Prebuilt binaries are published to the
+[releases page](https://github.com/sheryarbutt/lmmtfy/releases) for tagged
+versions. No release has been tagged yet, so build from source or use
+`go install` in the meantime.
 
 ### Docker
 
@@ -373,9 +381,9 @@ target:
 
 ```yaml
 charts:
-  - name: nginx-ingress
+  - name: ingress-nginx
     repository: https://kubernetes.github.io/ingress-nginx
-    versions: ["4.8.3", "4.8.4", "4.9.0"]
+    versions: ["4.8.2", "4.8.3", "4.9.0"]
 
 target:
   containerRegistry: my-registry.com/mirrors

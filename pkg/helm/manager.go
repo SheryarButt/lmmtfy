@@ -96,10 +96,14 @@ type Manager struct {
 	maxDepth      int
 	policy        registry.Policy
 
-	// processed maps a chart identity to its resolved metadata, both to avoid
-	// repeating work and to break dependency cycles.
+	// processed maps a chart identity to the metadata of a chart mirrored
+	// successfully, so the work is not repeated. A chart that fails is absent, so
+	// a later chart depending on it does not mistake it for done.
 	processed map[string]*Metadata
-	pullSeq   int
+	// inFlight holds charts currently being processed. Reaching one again means
+	// the dependency graph has a cycle.
+	inFlight map[string]*Metadata
+	pullSeq  int
 }
 
 // NewManager creates a Helm chart manager.
@@ -132,6 +136,7 @@ func NewManager(opts Options) (*Manager, error) {
 		maxDepth:      opts.MaxDepth,
 		policy:        opts.Policy,
 		processed:     make(map[string]*Metadata),
+		inFlight:      make(map[string]*Metadata),
 	}
 
 	for _, dir := range []string{m.chartsDir, m.packageDir} {
@@ -156,11 +161,18 @@ func (m *Manager) mirrorChart(ctx context.Context, spec ChartSpec, depth int) (*
 		return nil, fmt.Errorf("dependency depth limit %d exceeded at %s", m.maxDepth, spec)
 	}
 
-	// A chart already handled in this run needs no second pass, and revisiting
-	// it is how a dependency cycle would otherwise recurse forever.
 	key := specKey(spec)
+
+	// A chart already mirrored needs no second pass.
 	if meta, ok := m.processed[key]; ok {
 		logrus.Debugf("chart %s already mirrored, reusing result", spec)
+		return meta, nil
+	}
+	// Reaching a chart that is still being processed means the dependency graph
+	// has a cycle. Its metadata is already known, so return that rather than
+	// descending again forever.
+	if meta, ok := m.inFlight[key]; ok {
+		logrus.Warnf("dependency cycle reached %s again, not descending further", spec)
 		return meta, nil
 	}
 
@@ -173,8 +185,10 @@ func (m *Manager) mirrorChart(ctx context.Context, spec ChartSpec, depth int) (*
 	if err != nil {
 		return nil, err
 	}
-	// Record before descending so a cycle back to this chart terminates.
-	m.processed[key] = meta
+	// Recorded before descending so a cycle back to this chart terminates, and
+	// cleared afterwards so only a successful chart ends up in processed.
+	m.inFlight[key] = meta
+	defer delete(m.inFlight, key)
 
 	logrus.Infof("Mirroring chart %s:%s", meta.Name, meta.Version)
 
@@ -207,6 +221,7 @@ func (m *Manager) mirrorChart(ctx context.Context, spec ChartSpec, depth int) (*
 		return nil, err
 	}
 
+	m.processed[key] = meta
 	return meta, nil
 }
 

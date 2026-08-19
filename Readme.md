@@ -15,6 +15,8 @@ A Go-native tool for mirroring Helm charts and container images to private regis
 - **Standalone image mirroring** for individual container images
 - **Dry-run mode** for testing without actual mirroring
 - **Concurrent processing** for faster mirroring operations
+- **Keeps going after a failure**, mirroring everything it can and reporting
+  every problem at the end
 - **OCI registry support** for both charts and images
 
 ## Prerequisites
@@ -310,6 +312,33 @@ output/
 
 `--output-dir` also works without `--dry-run`, and a directory given this way is
 never deleted. Without it, a temporary directory is used and removed afterwards.
+
+### Failure Handling
+
+A single unavailable image does not cost a whole run. Images are all attempted
+and their failures reported together, and a chart that fails does not stop the
+charts after it. The run ends with a summary and a non-zero exit status listing
+everything that failed:
+
+```
+level=error msg="Chart cortex:2.1.0 was not published: ... requested access to the resource is denied"
+level=info  msg="Completed chart prometheus:25.8.0"
+level=info  msg="Charts: 1 of 2 published"
+Error: 1 of 2 chart(s) failed: ...
+```
+
+A chart is only published once every image it references has been mirrored.
+Publishing it otherwise would produce a chart pointing at images that are not in
+the target registry, which fails at install time instead — later, and further
+from the cause. Images that did mirror successfully are still copied, so a rerun
+after the cause is fixed has less to do.
+
+Two consequences worth knowing. In `recursive` mode a dependency is published
+before the parent that needs it, so if the parent later fails, the dependency
+remains published on its own. And an image withdrawn upstream cannot be mirrored
+at all: Bitnami's move of its legacy images off Docker Hub, for instance, makes
+older charts referencing `bitnami/bitnami-shell` unmirrorable until the chart is
+updated or the image is sourced elsewhere.
 
 ## Development
 

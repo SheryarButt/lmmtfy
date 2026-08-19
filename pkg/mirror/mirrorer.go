@@ -2,6 +2,7 @@ package mirror
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -74,12 +75,18 @@ func (m *Mirrorer) MirrorAll() error {
 		return err
 	}
 
+	// Each phase runs to completion even if the other fails, so one unavailable
+	// image cannot cost a whole run. Failures are collected and reported at the
+	// end, and the process still exits non-zero.
+	var failures []error
+
 	if err := m.mirrorStandaloneImages(ctx, imageMirrorer); err != nil {
-		return fmt.Errorf("failed to mirror standalone images: %w", err)
+		logrus.Errorf("Some standalone images could not be mirrored: %v", err)
+		failures = append(failures, fmt.Errorf("standalone images: %w", err))
 	}
 
 	if err := m.mirrorCharts(ctx, imageMirrorer); err != nil {
-		return fmt.Errorf("failed to mirror charts: %w", err)
+		failures = append(failures, err)
 	}
 
 	if m.dryRun {
@@ -87,6 +94,10 @@ func (m *Mirrorer) MirrorAll() error {
 	}
 	if !m.ephemeral {
 		logrus.Infof("Output written to %s", m.workDir)
+	}
+
+	if len(failures) > 0 {
+		return errors.Join(failures...)
 	}
 	return nil
 }
@@ -156,6 +167,12 @@ func (m *Mirrorer) mirrorCharts(ctx context.Context, imageMirrorer *image.Mirror
 	}
 	logrus.Infof("Mirroring %d chart(s) in %s dependency mode", total, depMode)
 
+	// A chart whose images cannot all be mirrored is abandoned rather than
+	// published, since the published chart would reference images that are not
+	// in the target registry. The remaining charts are still attempted.
+	var failures []error
+	mirrored := 0
+
 	for _, chartConfig := range m.config.Charts {
 		for _, version := range chartConfig.RequestedVersions() {
 			spec := helm.ChartSpec{
@@ -166,12 +183,21 @@ func (m *Mirrorer) mirrorCharts(ctx context.Context, imageMirrorer *image.Mirror
 
 			meta, err := manager.MirrorChart(ctx, spec)
 			if err != nil {
-				return fmt.Errorf("failed to mirror chart %s: %w", describe(spec), err)
+				// The manager's errors already name the chart, so they are
+				// collected as they are rather than prefixed again.
+				logrus.Errorf("Chart %s was not published: %v", describe(spec), err)
+				failures = append(failures, err)
+				continue
 			}
+			mirrored++
 			logrus.Infof("Completed chart %s:%s", meta.Name, meta.Version)
 		}
 	}
 
+	logrus.Infof("Charts: %d of %d published", mirrored, total)
+	if len(failures) > 0 {
+		return fmt.Errorf("%d of %d chart(s) failed: %w", len(failures), total, errors.Join(failures...))
+	}
 	return nil
 }
 

@@ -841,3 +841,67 @@ func assertMirrored(t *testing.T, mirrorer *fakeMirrorer, want ...string) {
 		}
 	}
 }
+
+func TestFailedChartIsNotCachedAsSuccessful(t *testing.T) {
+	// A chart is recorded as done only once it has been published. Were it
+	// recorded before its images were mirrored, a later chart depending on it
+	// would skip it and repoint at a chart that was never pushed.
+	sim := &helmSim{t: t, charts: dependentCharts()}
+	m, fake, _ := newTestManager(t, sim, Options{
+		ChartRegistry:  "oci://registry.internal/charts",
+		DependencyMode: DependencyModeRecursive,
+	})
+
+	// Fail every image in the dependency.
+	m.imageMirrorer = &failingMirrorer{failFor: "quay.io/example/lib:v2"}
+
+	if _, err := m.MirrorChart(context.Background(), ChartSpec{
+		Name: "libchart", Repository: "https://charts.example.com", Version: "1.0.0",
+	}); err == nil {
+		t.Fatal("expected the chart to fail")
+	}
+
+	if _, cached := m.processed[specKey(ChartSpec{
+		Name: "libchart", Repository: "https://charts.example.com", Version: "1.0.0",
+	})]; cached {
+		t.Error("a failed chart must not be recorded as successfully mirrored")
+	}
+	if len(m.inFlight) != 0 {
+		t.Errorf("in-flight bookkeeping leaked: %v", m.inFlight)
+	}
+	if len(callsContaining(fake, "push")) != 0 {
+		t.Errorf("nothing should be published when images fail: %v", fake.Commands())
+	}
+
+	// A retry re-attempts the chart rather than reporting the cached failure.
+	m.imageMirrorer = &fakeMirrorer{targetRegistry: "registry.internal/mirror"}
+	if _, err := m.MirrorChart(context.Background(), ChartSpec{
+		Name: "libchart", Repository: "https://charts.example.com", Version: "1.0.0",
+	}); err != nil {
+		t.Fatalf("the chart should be attempted again, got %v", err)
+	}
+	if len(callsContaining(fake, "push")) != 1 {
+		t.Errorf("expected the retry to publish, got %v", fake.Commands())
+	}
+}
+
+// failingMirrorer fails one named image and mirrors the rest.
+type failingMirrorer struct {
+	failFor string
+}
+
+func (f *failingMirrorer) MirrorRefs(ctx context.Context, refs []*image.ImageReference) (map[string]string, error) {
+	targets := make(map[string]string, len(refs))
+	var failed bool
+	for _, ref := range refs {
+		if ref.String() == f.failFor {
+			failed = true
+			continue
+		}
+		targets[ref.String()] = ref.ToTarget("registry.internal/mirror")
+	}
+	if failed {
+		return targets, fmt.Errorf("failed to mirror 1 of %d image(s): image %s: manifest unknown", len(refs), f.failFor)
+	}
+	return targets, nil
+}

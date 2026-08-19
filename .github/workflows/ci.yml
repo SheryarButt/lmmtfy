@@ -1,0 +1,88 @@
+name: CI
+
+on:
+  push:
+    branches: [ main, develop ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.21'
+
+    - name: Verify dependencies
+      run: go mod verify
+
+    - name: Check formatting
+      run: |
+        unformatted=$(gofmt -l ./cmd ./pkg .)
+        if [ -n "$unformatted" ]; then
+          echo "These files need gofmt:"
+          echo "$unformatted"
+          exit 1
+        fi
+
+    - name: Build
+      run: go build -v ./...
+
+    - name: Run tests
+      run: go test -race -v ./...
+
+    - name: Run go vet
+      run: go vet ./...
+
+    - name: Install staticcheck
+      run: go install honnef.co/go/tools/cmd/staticcheck@latest
+
+    - name: Run staticcheck
+      run: staticcheck ./...
+
+  build:
+    runs-on: ubuntu-latest
+    needs: test
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: '1.21'
+
+    - name: Build binaries
+      run: |
+        mkdir -p ./bin
+        GOOS=linux GOARCH=amd64 go build -o ./bin/lmmtfy-linux-amd64 ./main.go
+        GOOS=linux GOARCH=arm64 go build -o ./bin/lmmtfy-linux-arm64 ./main.go
+        GOOS=darwin GOARCH=amd64 go build -o ./bin/lmmtfy-darwin-amd64 ./main.go
+        GOOS=darwin GOARCH=arm64 go build -o ./bin/lmmtfy-darwin-arm64 ./main.go
+        GOOS=windows GOARCH=amd64 go build -o ./bin/lmmtfy-windows-amd64.exe ./main.go
+
+    - name: Upload artifacts
+      uses: actions/upload-artifact@v4
+      with:
+        name: binaries
+        path: ./bin/*
+
+  docker:
+    runs-on: ubuntu-latest
+    needs: test
+
+    steps:
+    - uses: actions/checkout@v4
+
+    - name: Build image
+      run: docker build -t lmmtfy:ci .
+
+    - name: Verify the runtime tools are present
+      run: |
+        docker run --rm --entrypoint sh lmmtfy:ci -c \
+          'helm version --short && skopeo --version && docker --version'

@@ -1,0 +1,7 @@
+# Mirror a couple of standalone images. Only a container registry is needed.
+images:
+  - source: nginx:latest
+  - source: redis:7-alpine
+
+target:
+  containerRegistry: docker.io/sheryarbutt

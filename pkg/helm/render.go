@@ -5,13 +5,37 @@ import (
 	"context"
 	"errors"
 	"io"
+	"path/filepath"
 	"strings"
 
+	"github.com/sheryarbutt/lmmtfy/pkg/diag"
 	"github.com/sheryarbutt/lmmtfy/pkg/image"
 	"github.com/sheryarbutt/lmmtfy/pkg/runner"
 	"github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
 )
+
+// RenderValues are values supplied only so that a chart will render, for the
+// purpose of confirming which images it deploys. They do not affect what is
+// mirrored beyond the tags they reveal.
+type RenderValues struct {
+	// Set are individual assignments, as helm's --set takes them.
+	Set []string
+	// Files are values files, as helm's --values takes them.
+	Files []string
+}
+
+// args renders the values as helm arguments.
+func (v RenderValues) args() []string {
+	var args []string
+	for _, file := range v.Files {
+		args = append(args, "--values", file)
+	}
+	for _, assignment := range v.Set {
+		args = append(args, "--set", assignment)
+	}
+	return args
+}
 
 // renderedImages returns the images a chart actually deploys, keyed by
 // "registry/repository" with the tags observed for each.
@@ -22,13 +46,20 @@ import (
 // values say "2.10.1" while the chart deploys "v2.10.1". Rendering the chart
 // resolves that.
 //
-// Rendering is best effort. A chart that requires values to render at all will
-// fail here, and the caller falls back to what values.yaml declares.
-func renderedImages(ctx context.Context, r runner.Runner, chartDir string) map[string][]string {
-	output, err := r.Run(ctx, "helm", "template", "lmmtfy-render", chartDir)
+// Rendering is best effort. Some charts refuse to render until given values, and
+// RenderValues supplies those; without them the caller falls back to what
+// values.yaml declares, which is where a tag can be wrong.
+func renderedImages(ctx context.Context, r runner.Runner, chartDir string, values RenderValues) map[string][]string {
+	args := append([]string{"template", "lmmtfy-render", chartDir}, values.args()...)
+
+	output, err := r.Run(ctx, "helm", args...)
 	if err != nil {
-		logrus.Debugf("could not render %s to confirm image tags (%v); "+
-			"relying on values.yaml declarations", chartDir, err)
+		// Worth a warning rather than a debug line: this is exactly when a tag
+		// can come out wrong, because nothing is left to check values against.
+		logrus.Warnf("Could not render %s, so image tags come from values.yaml alone "+
+			"and may differ from what the chart deploys. Pass --render-set or "+
+			"--render-values if the chart needs values to render.", filepath.Base(chartDir))
+		diag.LogLines(logrus.DebugLevel, "the render failed with:", runner.Detail(err))
 		return nil
 	}
 

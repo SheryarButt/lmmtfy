@@ -24,6 +24,8 @@ type InspectOptions struct {
 	Policy registry.Policy
 	// WithImages includes the images each chart references.
 	WithImages bool
+	// RenderValues are values supplied so charts that need them will render.
+	RenderValues RenderValues
 }
 
 // Inspector reports a chart's dependency structure without mirroring anything.
@@ -31,9 +33,10 @@ type InspectOptions struct {
 // It shares the download path with mirroring, so what it reports is what a
 // mirror run would work from.
 type Inspector struct {
-	runner     runner.Runner
-	puller     *puller
-	withImages bool
+	runner       runner.Runner
+	puller       *puller
+	withImages   bool
+	renderValues RenderValues
 	// visited guards against a dependency graph that refers back to itself.
 	visited map[string]bool
 }
@@ -53,10 +56,11 @@ func NewInspector(opts InspectOptions) (*Inspector, error) {
 	}
 
 	return &Inspector{
-		runner:     cmdRunner,
-		puller:     newPuller(cmdRunner, opts.WorkDir, opts.Policy),
-		withImages: opts.WithImages,
-		visited:    make(map[string]bool),
+		runner:       cmdRunner,
+		puller:       newPuller(cmdRunner, opts.WorkDir, opts.Policy),
+		withImages:   opts.WithImages,
+		renderValues: opts.RenderValues,
+		visited:      make(map[string]bool),
 	}, nil
 }
 
@@ -77,7 +81,7 @@ func (i *Inspector) Tree(ctx context.Context, spec ChartSpec) (*tree.Node, error
 	// subcharts as well, so one render at the top serves the whole tree.
 	var rendered map[string][]string
 	if i.withImages {
-		rendered = renderedImages(ctx, i.runner, chartDir)
+		rendered = renderedImages(ctx, i.runner, chartDir, i.renderValues)
 	}
 
 	node := tree.Chart(meta.Name, meta.Version)

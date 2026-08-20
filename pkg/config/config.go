@@ -65,6 +65,17 @@ type Options struct {
 	// InsecureTLSRegistries are registry hosts whose TLS certificate should be
 	// accepted without verification, for registries using a private CA.
 	InsecureTLSRegistries []string `yaml:"insecureTLSRegistries"`
+	// RenderSet supplies individual values, as helm's --set takes them, so that
+	// charts refusing to render without them can still be checked for the tags
+	// their templates build.
+	RenderSet []string `yaml:"renderSet"`
+	// RenderValues supplies values files for the same purpose.
+	RenderValues []string `yaml:"renderValues"`
+}
+
+// RenderValues returns the values used only to render charts.
+func (c *Config) RenderValues() helm.RenderValues {
+	return helm.RenderValues{Set: c.Options.RenderSet, Files: c.Options.RenderValues}
 }
 
 // RegistryPolicy returns the transport settings for the registries in play.

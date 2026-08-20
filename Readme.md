@@ -137,7 +137,18 @@ image:
 image:
   repository: quay.io/prometheus/prometheus
   tag: ""
+
+# Repository in the image value, version in a sibling key, which the
+# chart's templates join back together
+etcd:
+  image: quay.io/coreos/etcd
+  tag: v3.5.28
 ```
+
+In the last form both keys are rewritten, since writing the whole reference into
+`image` would leave `tag` to be joined on again and produce `repo:tag:tag`. A
+value that already names a version is taken as complete, and its siblings left
+alone.
 
 Declarations whose values are Helm template expressions are left alone, since
 their value is not known until install time. Images hardcoded in `templates/`
@@ -223,6 +234,12 @@ options:
   # registries whose TLS certificate should not be verified
   insecureTLSRegistries:
     - registry.internal
+  # values supplied only so charts that need them will render, which is how
+  # image tags are confirmed
+  renderSet:
+    - externalHostname=example.com
+  renderValues:
+    - ./values-for-render.yaml
 ```
 
 Transport settings are per registry host, so a public source over verified HTTPS
@@ -295,6 +312,8 @@ lmmtfy --image nginx:latest \
 | `--concurrency` | How many images to copy at once (default 4) |
 | `--plain-http-registry` | Registry host served over HTTP (repeatable) |
 | `--insecure-tls-registry` | Registry host whose TLS certificate is not verified (repeatable) |
+| `--render-set` | Value a chart needs before it will render, as `key=value` (repeatable) |
+| `--render-values` | Values file a chart needs before it will render (repeatable) |
 | `--dry-run` | Do everything except push |
 | `--output-dir` | Where to write rewritten charts and packaged archives; kept after the run |
 | `--log-level` | `debug`, `info` (default), `warn` or `error` |
@@ -345,6 +364,33 @@ Re-run with --log-level debug to see the full output from helm and skopeo.
 The output of helm, skopeo and docker is recorded at debug level, together with
 the exact command that produced it, so `--log-level debug` shows everything
 without that detail crowding a normal run.
+
+### Charts that need values to render
+
+Confirming tags means rendering the chart, and some charts refuse to render until
+they are given values. LMMTFY warns when that happens, because it is exactly when
+a tag can come out wrong, and `--render-set` and `--render-values` supply what the
+chart needs:
+
+```bash
+lmmtfy --chart kcp --chart-repo https://kcp-dev.github.io/helm-charts \
+       --chart-registry oci://my-registry.com/helm-charts \
+       --container-registry my-registry.com/mirrors \
+       --render-set externalHostname=example.com
+```
+
+```yaml
+options:
+  renderSet:
+    - externalHostname=example.com
+  renderValues:
+    - ./values-for-render.yaml
+```
+
+These values only make rendering possible; they do not change what is mirrored
+beyond the tags they reveal. Without them, a chart whose template builds its tag
+as `v` plus the appVersion would be mirrored as the appVersion alone, and the copy
+would fail because no such tag exists.
 
 A chart is only published once every image it references has been mirrored.
 Publishing it otherwise would produce a chart pointing at images that are not in

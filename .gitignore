@@ -51,3 +51,6 @@ temp/
 # Dry-run and mirroring output
 test-output/
 output/
+
+# Packaged charts, and charts expanded for local inspection
+*.tgz

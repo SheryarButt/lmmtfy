@@ -30,6 +30,8 @@ var (
 	logLevel              string
 	plainHTTPRegistries   []string
 	insecureTLSRegistries []string
+	renderSet             []string
+	renderValues          []string
 )
 
 // rootCmd represents the base command when called without any subcommands
@@ -103,6 +105,12 @@ func init() {
 		"registry host served over HTTP rather than HTTPS (repeatable)")
 	rootCmd.Flags().StringSliceVar(&insecureTLSRegistries, "insecure-tls-registry", nil,
 		"registry host whose TLS certificate is not verified (repeatable)")
+
+	// Values used only to render charts while confirming image tags
+	rootCmd.Flags().StringArrayVar(&renderSet, "render-set", nil,
+		"value a chart needs before it will render, as key=value (repeatable)")
+	rootCmd.Flags().StringArrayVar(&renderValues, "render-values", nil,
+		"values file a chart needs before it will render (repeatable)")
 }
 
 // configureLogging sets up log output for a command-line tool: messages only,
@@ -179,6 +187,8 @@ func configFromFlags() (*config.Config, error) {
 			Concurrency:           concurrency,
 			PlainHTTPRegistries:   plainHTTPRegistries,
 			InsecureTLSRegistries: insecureTLSRegistries,
+			RenderSet:             renderSet,
+			RenderValues:          renderValues,
 		},
 	}
 
@@ -272,5 +282,11 @@ func applyFlagOverrides(cmd *cobra.Command, cfg *config.Config) {
 	}
 	if cmd.Flags().Changed("insecure-tls-registry") {
 		cfg.Options.InsecureTLSRegistries = insecureTLSRegistries
+	}
+	if cmd.Flags().Changed("render-set") {
+		cfg.Options.RenderSet = renderSet
+	}
+	if cmd.Flags().Changed("render-values") {
+		cfg.Options.RenderValues = renderValues
 	}
 }

@@ -275,6 +275,7 @@ func (m *Mirrorer) mirrorCharts(ctx context.Context, imageMirrorer *image.Mirror
 		DependencyMode: depMode,
 		MaxDepth:       m.config.Options.MaxDepth,
 		Policy:         m.config.RegistryPolicy(),
+		RenderValues:   m.config.RenderValues(),
 	})
 	if err != nil {
 		return err

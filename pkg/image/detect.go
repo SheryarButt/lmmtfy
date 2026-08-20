@@ -14,8 +14,15 @@ const imageKey = "image"
 // ImageSite is a single image declaration located in a values file, together
 // with the source positions needed to rewrite it in place.
 //
-// A site is either scalar ("image: nginx:1.20") or structured ("image:" with
-// repository/registry/tag/digest children). Exactly one of those forms applies.
+// Three forms occur. The scalar form holds a whole reference in one value
+// ("image: nginx:1.20"). The structured form spreads it across children of the
+// image key ("image:" with repository/registry/tag/digest beneath it). The split
+// form holds the repository in the scalar and the tag in a sibling key, which
+// templates join back together:
+//
+//	etcd:
+//	  image: quay.io/coreos/etcd
+//	  tag: v3.5.28
 type ImageSite struct {
 	// Ref is the image the declaration resolves to.
 	Ref *ImageReference
@@ -28,10 +35,6 @@ type ImageSite struct {
 	tag        *yaml.Node
 	digest     *yaml.Node
 }
-
-// structured reports whether the declaration spreads across child keys rather
-// than living in a single scalar.
-func (s *ImageSite) structured() bool { return s.scalar == nil }
 
 // ValuesFile is a parsed values.yaml retaining its original text, so rewrites
 // can be spliced in without reformatting untouched lines.
@@ -59,11 +62,11 @@ func ParseValues(content, appVersion string) (*ValuesFile, error) {
 	}
 
 	var errs []string
-	walk(root.Content[0], "", func(key string, value *yaml.Node, path string) {
+	walk(root.Content[0], "", func(key string, value, parent *yaml.Node, path string) {
 		if key != imageKey {
 			return
 		}
-		site, err := newSite(value, path, appVersion)
+		site, err := newSite(value, parent, path, appVersion)
 		if err != nil {
 			errs = append(errs, fmt.Sprintf("%s: %v", path, err))
 			return
@@ -158,7 +161,7 @@ func contains(values []string, want string) bool {
 
 // newSite builds a site from the value node of an "image" key. It returns nil
 // when the node is a form that carries no image (an empty or templated value).
-func newSite(value *yaml.Node, path, appVersion string) (*ImageSite, error) {
+func newSite(value, parent *yaml.Node, path, appVersion string) (*ImageSite, error) {
 	switch value.Kind {
 	case yaml.ScalarNode:
 		raw := strings.TrimSpace(value.Value)
@@ -166,11 +169,24 @@ func newSite(value *yaml.Node, path, appVersion string) (*ImageSite, error) {
 		if raw == "" || strings.Contains(raw, "{{") {
 			return nil, nil
 		}
-		ref, err := ParseImageReference(raw)
+
+		site := &ImageSite{Path: path, scalar: value}
+
+		// A scalar naming no version may have its version in a sibling key,
+		// which the chart's templates join back on. A scalar that already
+		// carries one is taken as complete: joining a second would produce
+		// "repo:a:b", so the author cannot have meant both.
+		if !hasVersion(raw) {
+			site.tag = siblingScalar(parent, "tag")
+			site.digest = siblingScalar(parent, "digest", "sha")
+		}
+
+		ref, err := ParseImageReference(site.assembledScalar(raw, appVersion))
 		if err != nil {
 			return nil, err
 		}
-		return &ImageSite{Ref: ref, Path: path, scalar: value}, nil
+		site.Ref = ref
+		return site, nil
 
 	case yaml.MappingNode:
 		site := &ImageSite{Path: path}
@@ -214,6 +230,62 @@ func newSite(value *yaml.Node, path, appVersion string) (*ImageSite, error) {
 	return nil, nil
 }
 
+// hasVersion reports whether a reference already names a tag or a digest.
+//
+// A colon before the first slash is a registry port, not a tag.
+func hasVersion(ref string) bool {
+	if strings.Contains(ref, "@") {
+		return true
+	}
+	lastSlash := strings.LastIndex(ref, "/")
+	return strings.LastIndex(ref, ":") > lastSlash
+}
+
+// siblingScalar returns the first of the named keys found beside a value in its
+// enclosing mapping, provided it holds a plain scalar.
+func siblingScalar(parent *yaml.Node, names ...string) *yaml.Node {
+	if parent == nil || parent.Kind != yaml.MappingNode {
+		return nil
+	}
+	for i := 0; i+1 < len(parent.Content); i += 2 {
+		key, value := parent.Content[i], parent.Content[i+1]
+		if value.Kind != yaml.ScalarNode {
+			continue
+		}
+		for _, name := range names {
+			if key.Value == name {
+				return value
+			}
+		}
+	}
+	return nil
+}
+
+// assembledScalar reconstructs the reference a scalar declaration denotes,
+// joining on a version held in a sibling key when there is one.
+func (s *ImageSite) assembledScalar(raw, appVersion string) string {
+	ref := raw
+
+	if s.tag != nil {
+		tag := strings.TrimSpace(s.tag.Value)
+		// An empty tag means the chart's appVersion, the same convention the
+		// structured form follows.
+		if tag == "" {
+			tag = appVersion
+		}
+		if tag != "" && !strings.Contains(tag, "{{") {
+			ref += ":" + tag
+		}
+	}
+
+	if s.digest != nil {
+		if d := strings.TrimSpace(s.digest.Value); d != "" && !strings.Contains(d, "{{") {
+			ref += "@" + d
+		}
+	}
+	return ref
+}
+
 // assembled reconstructs the reference a structured declaration denotes, as
 // written in the file, so it can be parsed and reported in the author's terms.
 func (s *ImageSite) assembled(appVersion string) string {
@@ -244,8 +316,9 @@ func (s *ImageSite) assembled(appVersion string) string {
 	return ref
 }
 
-// walk visits every key/value pair in the tree, reporting the dotted path.
-func walk(node *yaml.Node, path string, visit func(key string, value *yaml.Node, path string)) {
+// walk visits every key/value pair in the tree, reporting the dotted path and
+// the mapping the pair belongs to, so a value's siblings can be consulted.
+func walk(node *yaml.Node, path string, visit func(key string, value, parent *yaml.Node, path string)) {
 	switch node.Kind {
 	case yaml.MappingNode:
 		for i := 0; i+1 < len(node.Content); i += 2 {
@@ -254,7 +327,7 @@ func walk(node *yaml.Node, path string, visit func(key string, value *yaml.Node,
 			if path != "" {
 				child = path + "." + k.Value
 			}
-			visit(k.Value, v, child)
+			visit(k.Value, v, node, child)
 			walk(v, child, visit)
 		}
 	case yaml.SequenceNode:
@@ -297,10 +370,27 @@ func (s *ImageSite) editsFor(target string) ([]yamledit.Edit, error) {
 		return nil, fmt.Errorf("invalid target reference %q: %w", target, err)
 	}
 
-	if !s.structured() {
-		// A scalar holds the whole reference, so write it whole. The registry
-		// host is kept explicit to avoid depending on the daemon's default.
-		return []yamledit.Edit{{Node: s.scalar, Value: targetRef.String()}}, nil
+	if s.scalar != nil {
+		// The registry host is kept explicit to avoid depending on the daemon's
+		// default.
+		if s.tag == nil && s.digest == nil {
+			// The scalar holds the whole reference, so write it whole.
+			return []yamledit.Edit{{Node: s.scalar, Value: targetRef.String()}}, nil
+		}
+
+		// The version lives beside the repository, so each goes back where it
+		// came from. Writing the whole reference into the scalar would leave the
+		// sibling to be joined on again, giving "repo:tag:tag".
+		edits := []yamledit.Edit{
+			{Node: s.scalar, Value: targetRef.Registry + "/" + targetRef.Repository},
+		}
+		if s.tag != nil {
+			edits = append(edits, yamledit.Edit{Node: s.tag, Value: targetRef.Tag, QuoteNumeric: true})
+		}
+		if s.digest != nil && strings.TrimSpace(s.digest.Value) != "" {
+			edits = append(edits, yamledit.Edit{Node: s.digest, Value: "", ForceQuote: true})
+		}
+		return edits, nil
 	}
 
 	var edits []yamledit.Edit

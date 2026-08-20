@@ -83,6 +83,9 @@ type Options struct {
 	MaxDepth int
 	// Policy carries per-registry transport settings.
 	Policy registry.Policy
+	// RenderValues are values supplied so charts that need them will render,
+	// which is how image tags are confirmed.
+	RenderValues RenderValues
 }
 
 // Manager mirrors Helm charts, the images they reference, and their
@@ -97,6 +100,7 @@ type Manager struct {
 	depMode       DependencyMode
 	maxDepth      int
 	policy        registry.Policy
+	renderValues  RenderValues
 
 	// processed maps a chart identity to the metadata of a chart mirrored
 	// successfully, so the work is not repeated. A chart that fails is absent, so
@@ -140,6 +144,7 @@ func NewManager(opts Options) (*Manager, error) {
 		depMode:       mode,
 		maxDepth:      opts.MaxDepth,
 		policy:        opts.Policy,
+		renderValues:  opts.RenderValues,
 		processed:     make(map[string]*Metadata),
 		inFlight:      make(map[string]*Metadata),
 	}
@@ -233,7 +238,7 @@ func (m *Manager) mirrorChart(ctx context.Context, spec ChartSpec, depth int, no
 	// Rendered before anything is rewritten, this is the authoritative view of
 	// which images the chart deploys, including tags its templates construct.
 	// One render at the top covers the vendored subcharts too.
-	rendered := renderedImages(ctx, m.runner, chartDir)
+	rendered := renderedImages(ctx, m.runner, chartDir, m.renderValues)
 
 	if err := m.mirrorChartImages(ctx, chartDir, meta, rendered, node); err != nil {
 		return nil, err

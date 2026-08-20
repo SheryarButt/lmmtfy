@@ -52,9 +52,10 @@ with --chart-repo for a classic HTTP repository.`,
 		defer cleanup()
 
 		inspector, err := helm.NewInspector(helm.InspectOptions{
-			WorkDir:    workDir,
-			Policy:     registry.NewPolicy(plainHTTPRegistries, insecureTLSRegistries),
-			WithImages: withImages,
+			WorkDir:      workDir,
+			Policy:       registry.NewPolicy(plainHTTPRegistries, insecureTLSRegistries),
+			WithImages:   withImages,
+			RenderValues: helm.RenderValues{Set: renderSet, Files: renderValues},
 		})
 		if err != nil {
 			return err
@@ -119,6 +120,10 @@ func init() {
 		"registry host served over HTTP rather than HTTPS (repeatable)")
 	treeCmd.Flags().StringSliceVar(&insecureTLSRegistries, "insecure-tls-registry", nil,
 		"registry host whose TLS certificate is not verified (repeatable)")
+	treeCmd.Flags().StringArrayVar(&renderSet, "render-set", nil,
+		"value a chart needs before it will render, as key=value (repeatable)")
+	treeCmd.Flags().StringArrayVar(&renderValues, "render-values", nil,
+		"values file a chart needs before it will render (repeatable)")
 
 	rootCmd.AddCommand(treeCmd)
 }

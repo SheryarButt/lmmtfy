@@ -944,8 +944,9 @@ func TestTreeRecordsWhatWasMirrored(t *testing.T) {
 	for _, want := range []string{
 		// The requested chart, published, with where it went.
 		"[chart] appchart 2.1.0 → oci://registry.internal/charts (mirrored)",
-		// Its vendored dependency, which travels inside it.
-		"↳ [chart] libchart 1.0.0 (bundled into parent)",
+		// Its vendored dependency, which travels inside it. An image follows it,
+		// so it is drawn as a tee rather than an elbow.
+		"├── [chart] libchart 1.0.0 (bundled into parent)",
 		// An image of each, with where it was copied to.
 		"quay.io/example/app:v1 → registry.internal/mirror/app:v1",
 		"quay.io/example/lib:v2 → registry.internal/mirror/lib:v2",

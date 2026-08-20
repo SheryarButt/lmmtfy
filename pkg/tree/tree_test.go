@@ -15,19 +15,21 @@ func renderString(t *testing.T, roots []*Node, opts Options) string {
 	return b.String()
 }
 
-func TestRenderNestsByDepth(t *testing.T) {
+func TestRenderDrawsConnectors(t *testing.T) {
 	root := Chart("cortex", "2.1.0").With(StatusMirrored, "oci://registry.internal/charts")
 	root.Add(Image("quay.io/example/app:v1")).With(StatusMirrored, "registry.internal/mirror/app:v1")
 	sub := root.Add(Chart("memcached", "6.3.12").With(StatusBundled, ""))
 	deep := sub.Add(Chart("common", "2.2.4").With(StatusBundled, ""))
 	deep.Add(Image("docker.io/library/busybox:latest")).With(StatusMirrored, "registry.internal/mirror/busybox:latest")
 
+	// A child gets a tee unless it is the last, which gets an elbow; the trunk
+	// continues beneath a node only while it still has siblings to come.
 	want := strings.Join([]string{
 		"[chart] cortex 2.1.0 → oci://registry.internal/charts (mirrored)",
-		"↳ [image] quay.io/example/app:v1 → registry.internal/mirror/app:v1",
-		"↳ [chart] memcached 6.3.12 (bundled into parent)",
-		"    ↳ [chart] common 2.2.4 (bundled into parent)",
-		"        ↳ [image] docker.io/library/busybox:latest → registry.internal/mirror/busybox:latest",
+		"├── [image] quay.io/example/app:v1 → registry.internal/mirror/app:v1",
+		"└── [chart] memcached 6.3.12 (bundled into parent)",
+		"    └── [chart] common 2.2.4 (bundled into parent)",
+		"        └── [image] docker.io/library/busybox:latest → registry.internal/mirror/busybox:latest",
 		"",
 	}, "\n")
 
@@ -95,6 +97,11 @@ func TestRenderHideOptions(t *testing.T) {
 	}
 	if !strings.Contains(withoutImages, "sub 2.0.0") {
 		t.Errorf("HideImages should keep charts:\n%s", withoutImages)
+	}
+	// With the images gone, the remaining chart is the last child and must be
+	// drawn as one, rather than pointing at a sibling that is not there.
+	if !strings.Contains(withoutImages, "└── [chart] sub 2.0.0") {
+		t.Errorf("the last visible child should get an elbow:\n%s", withoutImages)
 	}
 
 	withoutTargets := renderString(t, []*Node{root}, Options{HideTargets: true})

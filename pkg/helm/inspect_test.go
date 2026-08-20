@@ -51,7 +51,7 @@ func TestInspectorReportsVendoredDependencies(t *testing.T) {
 	lines := flatten(t, root, tree.Options{HideImages: true, HideTargets: true})
 	want := []string{
 		"[chart] appchart 2.1.0",
-		"↳ [chart] libchart 1.0.0",
+		"└── [chart] libchart 1.0.0",
 	}
 	if len(lines) != len(want) {
 		t.Fatalf("got %v, want %v", lines, want)

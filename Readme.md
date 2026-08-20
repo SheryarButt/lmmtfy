@@ -424,14 +424,14 @@ chart that references them:
 Mirrored 3 charts and 6 images:
 
 Images requested on their own:
-↳ [image] velero/velero:v1.13.0 → my-registry.com/mirrors/velero:v1.13.0
+└── [image] velero/velero:v1.13.0 → my-registry.com/mirrors/velero:v1.13.0
 
 [chart] cortex 2.1.0 → oci://my-registry.com/helm-charts (mirrored)
-↳ [chart] memcached 6.3.12 (bundled into parent)
-    ↳ [chart] common 2.2.4 (bundled into parent)
-    ↳ [image] quay.io/.../memcached:1.6.19-debian-11-r0 → my-registry.com/mirrors/memcached:1.6.19-debian-11-r0
-↳ [image] docker.io/library/nginx:1.23 → my-registry.com/mirrors/nginx:1.23
-↳ [image] quay.io/cortexproject/cortex:v1.14.1 → my-registry.com/mirrors/cortex:v1.14.1
+├── [chart] memcached 6.3.12 (bundled into parent)
+│   ├── [chart] common 2.2.4 (bundled into parent)
+│   └── [image] quay.io/.../memcached:1.6.19-debian-11-r0 → my-registry.com/mirrors/memcached:1.6.19-debian-11-r0
+├── [image] docker.io/library/nginx:1.23 → my-registry.com/mirrors/nginx:1.23
+└── [image] quay.io/cortexproject/cortex:v1.14.1 → my-registry.com/mirrors/cortex:v1.14.1
 ```
 
 Anything that failed is marked in place, so a partial run shows exactly what is
@@ -441,8 +441,8 @@ missing rather than only that something is:
 Attempted 1 chart and 2 images:
 
 [chart] bad 1.0.0 (failed: 1 of 2 images could not be copied)
-↳ [image] docker.io/bitnami/bitnami-shell:11-debian-11-r95 (failed)
-↳ [image] docker.io/library/alpine:3.19 → my-registry.com/mirrors/alpine:3.19
+├── [image] docker.io/bitnami/bitnami-shell:11-debian-11-r95 (failed)
+└── [image] docker.io/library/alpine:3.19 → my-registry.com/mirrors/alpine:3.19
 
 1 image could not be copied, and 1 chart not published.
 ```
@@ -474,19 +474,19 @@ lmmtfy dependency-tree prometheus \
 prometheus 25.8.0: 4 dependencies, 8 images
 
 [chart] prometheus 25.8.0
-↳ [chart] alertmanager 1.7.0
-    ↳ [image] quay.io/prometheus-operator/prometheus-config-reloader:v0.67.0
-    ↳ [image] quay.io/prometheus/alertmanager:v0.26.0
-↳ [chart] kube-state-metrics 5.15.2
-    ↳ [image] quay.io/brancz/kube-rbac-proxy:v0.14.0
-    ↳ [image] registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.10.1
-↳ [chart] prometheus-node-exporter 4.24.0
-    ↳ [image] quay.io/brancz/kube-rbac-proxy:v0.15.0
-    ↳ [image] quay.io/prometheus/node-exporter:v1.7.0
-↳ [chart] prometheus-pushgateway 2.4.2
-    ↳ [image] quay.io/prometheus/pushgateway:v1.6.2
-↳ [image] quay.io/prometheus-operator/prometheus-config-reloader:v0.67.0
-↳ [image] quay.io/prometheus/prometheus:v2.48.0
+├── [chart] alertmanager 1.7.0
+│   ├── [image] quay.io/prometheus-operator/prometheus-config-reloader:v0.67.0
+│   └── [image] quay.io/prometheus/alertmanager:v0.26.0
+├── [chart] kube-state-metrics 5.15.2
+│   ├── [image] quay.io/brancz/kube-rbac-proxy:v0.14.0
+│   └── [image] registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.10.1
+├── [chart] prometheus-node-exporter 4.24.0
+│   ├── [image] quay.io/brancz/kube-rbac-proxy:v0.15.0
+│   └── [image] quay.io/prometheus/node-exporter:v1.7.0
+├── [chart] prometheus-pushgateway 2.4.2
+│   └── [image] quay.io/prometheus/pushgateway:v1.6.2
+├── [image] quay.io/prometheus-operator/prometheus-config-reloader:v0.67.0
+└── [image] quay.io/prometheus/prometheus:v2.48.0
 ```
 
 `tree` and `deps` are accepted as shorthands. A dependency declared in

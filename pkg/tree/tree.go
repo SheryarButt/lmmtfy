@@ -179,47 +179,90 @@ type Options struct {
 	HideStatus bool
 }
 
-// branch is the marker introducing a child, as sketched in the design.
-const branch = "↳ "
+// Connectors are the box-drawing pieces the tree is assembled from, matching
+// what tree(1) produces: a child is introduced by a tee, or an elbow when it is
+// the last of its parent, and the space beneath it is bridged by a pipe for as
+// long as further siblings are still to come.
+const (
+	tee        = "├── "
+	elbow      = "└── "
+	pipe       = "│   "
+	blankSpace = "    "
+)
 
-// indentUnit is one level of nesting.
-const indentUnit = "    "
-
-// Render writes the tree. Roots are printed flush left, and each level of
-// descendants is indented under its parent.
+// Render writes the tree. Roots are printed flush left, with their descendants
+// connected beneath them.
 func Render(w io.Writer, roots []*Node, opts Options) error {
+	roots = visible(roots, opts)
+
 	for i, root := range roots {
 		if i > 0 {
 			if _, err := fmt.Fprintln(w); err != nil {
 				return err
 			}
 		}
-		if err := render(w, root, 0, opts); err != nil {
+		if err := render(w, root, "", true, true, opts); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func render(w io.Writer, n *Node, depth int, opts Options) error {
-	if n.Kind == KindImage && opts.HideImages {
-		return nil
+// render prints one node and everything beneath it.
+//
+// prefix is the indentation inherited from the ancestors, last says whether this
+// node is the final child of its parent, and root suppresses the connector for a
+// node that has no parent to connect to.
+func render(w io.Writer, n *Node, prefix string, last, root bool, opts Options) error {
+	line := prefix
+	if !root {
+		if last {
+			line += elbow
+		} else {
+			line += tee
+		}
 	}
-
-	prefix := ""
-	if depth > 0 {
-		prefix = strings.Repeat(indentUnit, depth-1) + branch
-	}
-	if _, err := fmt.Fprintln(w, prefix+n.label(opts)); err != nil {
+	if _, err := fmt.Fprintln(w, line+n.label(opts)); err != nil {
 		return err
 	}
 
-	for _, child := range n.Children {
-		if err := render(w, child, depth+1, opts); err != nil {
+	// The indentation for this node's own children continues the trunk only
+	// while it still has siblings below it.
+	childPrefix := prefix
+	if !root {
+		if last {
+			childPrefix += blankSpace
+		} else {
+			childPrefix += pipe
+		}
+	}
+
+	children := visible(n.Children, opts)
+	for i, child := range children {
+		if err := render(w, child, childPrefix, i == len(children)-1, false, opts); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// visible drops the nodes the options exclude.
+//
+// The set has to be settled before anything is drawn: which connector a node
+// gets depends on whether it is the last of its siblings, and a hidden sibling
+// would otherwise leave an elbow pointing at nothing.
+func visible(nodes []*Node, opts Options) []*Node {
+	if !opts.HideImages {
+		return nodes
+	}
+
+	kept := make([]*Node, 0, len(nodes))
+	for _, n := range nodes {
+		if n.Kind != KindImage {
+			kept = append(kept, n)
+		}
+	}
+	return kept
 }
 
 // label renders one node: what it is, what it is called, and what became of it.

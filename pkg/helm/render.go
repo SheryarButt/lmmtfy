@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/sheryarbutt/lmmtfy/pkg/image"
+	"github.com/sheryarbutt/lmmtfy/pkg/runner"
 	"github.com/sirupsen/logrus"
 	"gopkg.in/yaml.v3"
 )
@@ -23,8 +24,8 @@ import (
 //
 // Rendering is best effort. A chart that requires values to render at all will
 // fail here, and the caller falls back to what values.yaml declares.
-func (m *Manager) renderedImages(ctx context.Context, chartDir string) map[string][]string {
-	output, err := m.runner.Run(ctx, "helm", "template", "lmmtfy-render", chartDir)
+func renderedImages(ctx context.Context, r runner.Runner, chartDir string) map[string][]string {
+	output, err := r.Run(ctx, "helm", "template", "lmmtfy-render", chartDir)
 	if err != nil {
 		logrus.Debugf("could not render %s to confirm image tags (%v); "+
 			"relying on values.yaml declarations", chartDir, err)

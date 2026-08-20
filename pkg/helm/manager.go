@@ -12,6 +12,7 @@ import (
 	"github.com/sheryarbutt/lmmtfy/pkg/image"
 	"github.com/sheryarbutt/lmmtfy/pkg/registry"
 	"github.com/sheryarbutt/lmmtfy/pkg/runner"
+	"github.com/sheryarbutt/lmmtfy/pkg/tree"
 	"github.com/sirupsen/logrus"
 )
 
@@ -104,7 +105,10 @@ type Manager struct {
 	// inFlight holds charts currently being processed. Reaching one again means
 	// the dependency graph has a cycle.
 	inFlight map[string]*Metadata
-	pullSeq  int
+	puller   *puller
+	// roots holds one tree per requested chart, recording what was mirrored.
+	// A chart that fails keeps the part of its tree built before it did.
+	roots []*tree.Node
 }
 
 // NewManager creates a Helm chart manager.
@@ -139,6 +143,7 @@ func NewManager(opts Options) (*Manager, error) {
 		processed:     make(map[string]*Metadata),
 		inFlight:      make(map[string]*Metadata),
 	}
+	m.puller = newPuller(cmdRunner, m.chartsDir, opts.Policy)
 
 	for _, dir := range []string{m.chartsDir, m.packageDir} {
 		if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -151,13 +156,38 @@ func NewManager(opts Options) (*Manager, error) {
 // PackageDir is where packaged charts are written.
 func (m *Manager) PackageDir() string { return m.packageDir }
 
+// Trees returns one tree per requested chart, describing the charts and images
+// the run touched, in the order the charts were requested.
+func (m *Manager) Trees() []*tree.Node {
+	for _, root := range m.roots {
+		root.SortChildren()
+	}
+	return m.roots
+}
+
 // MirrorChart mirrors a chart together with its images and dependencies, then
 // packages and publishes it. It returns the chart's resolved metadata.
 func (m *Manager) MirrorChart(ctx context.Context, spec ChartSpec) (*Metadata, error) {
-	return m.mirrorChart(ctx, spec, 0)
+	// A placeholder stands in until the chart's real name and version are known,
+	// so a chart that fails before that still appears in the summary.
+	root := tree.Chart(spec.Name, spec.Version)
+	m.roots = append(m.roots, root)
+
+	meta, err := m.mirrorChart(ctx, spec, 0, root)
+	if err != nil {
+		root.Failed(firstLineOf(err))
+	}
+	return meta, err
 }
 
-func (m *Manager) mirrorChart(ctx context.Context, spec ChartSpec, depth int) (*Metadata, error) {
+// firstLineOf reduces an error to its opening line, which is the summary; the
+// lines beneath it list individual images and are already in the tree.
+func firstLineOf(err error) string {
+	line, _, _ := strings.Cut(err.Error(), "\n")
+	return strings.TrimSuffix(strings.TrimSpace(line), ":")
+}
+
+func (m *Manager) mirrorChart(ctx context.Context, spec ChartSpec, depth int, node *tree.Node) (*Metadata, error) {
 	if m.maxDepth > 0 && depth > m.maxDepth {
 		return nil, fmt.Errorf("dependency depth limit %d exceeded at %s", m.maxDepth, spec)
 	}
@@ -167,6 +197,8 @@ func (m *Manager) mirrorChart(ctx context.Context, spec ChartSpec, depth int) (*
 	// A chart already mirrored needs no second pass.
 	if meta, ok := m.processed[key]; ok {
 		logrus.Debugf("chart %s already mirrored, reusing result", spec)
+		node.Name, node.Version = meta.Name, meta.Version
+		node.With(tree.StatusRevisited, "")
 		return meta, nil
 	}
 	// Reaching a chart that is still being processed means the dependency graph
@@ -174,10 +206,12 @@ func (m *Manager) mirrorChart(ctx context.Context, spec ChartSpec, depth int) (*
 	// descending again forever.
 	if meta, ok := m.inFlight[key]; ok {
 		logrus.Warnf("dependency cycle reached %s again, not descending further", spec)
+		node.With(tree.StatusRevisited, "")
+		node.Note = "dependency cycle"
 		return meta, nil
 	}
 
-	chartDir, err := m.pull(ctx, spec)
+	chartDir, err := m.puller.pull(ctx, spec)
 	if err != nil {
 		return nil, err
 	}
@@ -191,25 +225,28 @@ func (m *Manager) mirrorChart(ctx context.Context, spec ChartSpec, depth int) (*
 	m.inFlight[key] = meta
 	defer delete(m.inFlight, key)
 
+	// The requested version may be a range, so the node takes the resolved one.
+	node.Name, node.Version = meta.Name, meta.Version
+
 	logrus.Infof("Mirroring chart %s:%s", meta.Name, meta.Version)
 
 	// Rendered before anything is rewritten, this is the authoritative view of
 	// which images the chart deploys, including tags its templates construct.
 	// One render at the top covers the vendored subcharts too.
-	rendered := m.renderedImages(ctx, chartDir)
+	rendered := renderedImages(ctx, m.runner, chartDir)
 
-	if err := m.mirrorChartImages(ctx, chartDir, meta, rendered); err != nil {
+	if err := m.mirrorChartImages(ctx, chartDir, meta, rendered, node); err != nil {
 		return nil, err
 	}
 
 	// Vendored subcharts carry their own images, and they take precedence over
 	// Chart.yaml at install time, so their values are rewritten in both modes.
-	if err := m.mirrorVendoredSubcharts(ctx, chartDir, rendered); err != nil {
+	if err := m.mirrorVendoredSubcharts(ctx, chartDir, rendered, node); err != nil {
 		return nil, err
 	}
 
 	if m.depMode == DependencyModeRecursive {
-		if err := m.publishDependencies(ctx, chartDir, meta, depth); err != nil {
+		if err := m.publishDependencies(ctx, chartDir, meta, depth, node); err != nil {
 			return nil, err
 		}
 	}
@@ -223,6 +260,16 @@ func (m *Manager) mirrorChart(ctx context.Context, spec ChartSpec, depth int) (*
 	}
 
 	m.processed[key] = meta
+
+	status, target := tree.StatusMirrored, m.chartRegistry
+	if m.dryRun {
+		status = tree.StatusPlanned
+	}
+	if m.chartRegistry == "" {
+		status, target = tree.StatusBundled, ""
+	}
+	node.With(status, target)
+
 	return meta, nil
 }
 
@@ -231,88 +278,9 @@ func specKey(spec ChartSpec) string {
 	return spec.Repository + "|" + spec.Name + "|" + spec.Version
 }
 
-// pull fetches and expands a chart, returning the directory it was expanded to.
-//
-// Each chart is pulled into its own destination so the expanded directory can be
-// located unambiguously: helm names it after the chart's own metadata, which
-// need not match the name requested.
-func (m *Manager) pull(ctx context.Context, spec ChartSpec) (string, error) {
-	if spec.Name == "" {
-		return "", errors.New("chart name is required")
-	}
-	if spec.Repository == "" {
-		return "", fmt.Errorf("chart %s: repository is required", spec.Name)
-	}
-
-	m.pullSeq++
-	dest := filepath.Join(m.chartsDir, fmt.Sprintf("%s-%d", sanitize(spec.Name), m.pullSeq))
-	if err := os.MkdirAll(dest, 0o755); err != nil {
-		return "", fmt.Errorf("failed to create %s: %w", dest, err)
-	}
-
-	if _, err := m.runner.Run(ctx, "helm", m.pullArgs(spec, dest)...); err != nil {
-		return "", explainHelm("download chart "+spec.String(), spec.Repository, err)
-	}
-
-	dir, err := soleChartDir(dest)
-	if err != nil {
-		return "", fmt.Errorf("chart %s: %w", spec, err)
-	}
-	return dir, nil
-}
-
-// pullArgs builds the helm pull invocation. OCI registries take the chart as a
-// path under the registry reference, while classic HTTP repositories take the
-// chart name with the repository passed separately.
-func (m *Manager) pullArgs(spec ChartSpec, dest string) []string {
-	args := []string{"pull"}
-	if isOCI(spec.Repository) {
-		args = append(args, strings.TrimSuffix(spec.Repository, "/")+"/"+spec.Name)
-	} else {
-		args = append(args, spec.Name, "--repo", spec.Repository)
-	}
-	if spec.Version != "" {
-		args = append(args, "--version", spec.Version)
-	}
-	args = append(args, m.policy.HelmFlags(spec.Repository)...)
-	return append(args, "--untar", "--destination", dest)
-}
-
-func isOCI(repository string) bool {
-	return strings.HasPrefix(repository, "oci://")
-}
-
-// soleChartDir returns the single chart directory helm expanded into dest.
-func soleChartDir(dest string) (string, error) {
-	entries, err := os.ReadDir(dest)
-	if err != nil {
-		return "", err
-	}
-
-	var dirs []string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			dirs = append(dirs, entry.Name())
-		}
-	}
-
-	switch len(dirs) {
-	case 1:
-		dir := filepath.Join(dest, dirs[0])
-		if _, err := os.Stat(filepath.Join(dir, chartFileName)); err != nil {
-			return "", fmt.Errorf("expanded chart has no %s", chartFileName)
-		}
-		return dir, nil
-	case 0:
-		return "", fmt.Errorf("helm pull produced no chart directory in %s", dest)
-	default:
-		return "", fmt.Errorf("helm pull produced %d directories in %s, expected 1", len(dirs), dest)
-	}
-}
-
 // mirrorChartImages mirrors the images declared in a chart's values.yaml and
 // repoints the file at the mirrored copies.
-func (m *Manager) mirrorChartImages(ctx context.Context, chartDir string, meta *Metadata, rendered map[string][]string) error {
+func (m *Manager) mirrorChartImages(ctx context.Context, chartDir string, meta *Metadata, rendered map[string][]string, node *tree.Node) error {
 	valuesPath := filepath.Join(chartDir, valuesFileName)
 
 	content, err := os.ReadFile(valuesPath)
@@ -348,6 +316,22 @@ func (m *Manager) mirrorChartImages(ctx context.Context, chartDir string, meta *
 	logrus.Infof("Found %d image(s) in chart %s", len(refs), meta.Name)
 
 	targets, err := m.imageMirrorer.MirrorRefs(ctx, refs)
+
+	// The tree is recorded whether or not every copy succeeded, so the summary
+	// shows which images are missing rather than only that some are.
+	for _, ref := range refs {
+		image := node.Add(tree.Image(ref.String()))
+		if target, ok := targets[ref.String()]; ok {
+			status := tree.StatusMirrored
+			if m.dryRun {
+				status = tree.StatusPlanned
+			}
+			image.With(status, target)
+			continue
+		}
+		image.Failed("")
+	}
+
 	if err != nil {
 		return err
 	}
@@ -367,7 +351,7 @@ func (m *Manager) mirrorChartImages(ctx context.Context, chartDir string, meta *
 
 // mirrorVendoredSubcharts rewrites the images of every subchart vendored under
 // charts/, recursing into nested subcharts.
-func (m *Manager) mirrorVendoredSubcharts(ctx context.Context, chartDir string, rendered map[string][]string) error {
+func (m *Manager) mirrorVendoredSubcharts(ctx context.Context, chartDir string, rendered map[string][]string, node *tree.Node) error {
 	chartsDir := filepath.Join(chartDir, chartsDirName)
 
 	if err := expandVendoredArchives(chartsDir); err != nil {
@@ -384,10 +368,15 @@ func (m *Manager) mirrorVendoredSubcharts(ctx context.Context, chartDir string, 
 		if err != nil {
 			return err
 		}
-		if err := m.mirrorChartImages(ctx, dir, meta, rendered); err != nil {
+
+		// A vendored subchart travels inside its parent, so it is not published
+		// in its own right unless recursive mode also mirrors it separately.
+		child := node.Add(tree.Chart(meta.Name, meta.Version).With(tree.StatusBundled, ""))
+
+		if err := m.mirrorChartImages(ctx, dir, meta, rendered, child); err != nil {
 			return fmt.Errorf("in its subchart %s, %w", meta.Name, err)
 		}
-		if err := m.mirrorVendoredSubcharts(ctx, dir, rendered); err != nil {
+		if err := m.mirrorVendoredSubcharts(ctx, dir, rendered, child); err != nil {
 			return err
 		}
 	}
@@ -402,7 +391,7 @@ func (m *Manager) mirrorVendoredSubcharts(ctx context.Context, chartDir string, 
 // agree. When that refresh is not possible — in dry-run, or without registry
 // access — the existing vendored copies are kept: their images have already been
 // rewritten, so the chart remains correct, it merely stays self-contained.
-func (m *Manager) publishDependencies(ctx context.Context, chartDir string, meta *Metadata, depth int) error {
+func (m *Manager) publishDependencies(ctx context.Context, chartDir string, meta *Metadata, depth int, node *tree.Node) error {
 	if len(meta.Dependencies) == 0 {
 		return nil
 	}
@@ -424,12 +413,17 @@ func (m *Manager) publishDependencies(ctx context.Context, chartDir string, meta
 			continue
 		}
 
+		// Recursive mode publishes the dependency in its own right, so it is
+		// recorded as a chart of its own rather than as vendored.
+		depNode := publishedNode(node, dep.Name)
+
 		depMeta, err := m.mirrorChart(ctx, ChartSpec{
 			Name:       dep.Name,
 			Repository: dep.Repository,
 			Version:    dep.Version,
-		}, depth+1)
+		}, depth+1, depNode)
 		if err != nil {
+			depNode.Failed(firstLineOf(err))
 			return fmt.Errorf("dependency %s: %w", dep.Name, err)
 		}
 
@@ -450,6 +444,22 @@ func (m *Manager) publishDependencies(ctx context.Context, chartDir string, meta
 
 	m.refreshVendoredDependencies(ctx, chartDir, meta)
 	return nil
+}
+
+// publishedNode returns the node for a dependency being published separately.
+//
+// The same dependency is already in the tree as a vendored subchart, since
+// vendored copies are always rewritten; that node is reused so the dependency
+// appears once, now recorded as published rather than bundled.
+func publishedNode(parent *tree.Node, name string) *tree.Node {
+	for _, child := range parent.Children {
+		if child.Kind == tree.KindChart && child.Name == name {
+			child.Status = tree.StatusUnknown
+			child.Note = ""
+			return child
+		}
+	}
+	return parent.Add(tree.Chart(name, ""))
 }
 
 // repointChartYAML rewrites dependency repositories and versions in place.
@@ -549,18 +559,4 @@ func explainHelm(what, ref string, err error) error {
 		output = err.Error()
 	}
 	return fmt.Errorf("could not %s: %s", what, diag.Explain(output, ref))
-}
-
-// sanitize makes a string safe to use as a path component.
-func sanitize(s string) string {
-	return strings.Map(func(r rune) rune {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
-			return r
-		case r == '-', r == '_', r == '.':
-			return r
-		default:
-			return '-'
-		}
-	}, s)
 }

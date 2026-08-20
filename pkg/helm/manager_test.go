@@ -15,6 +15,7 @@ import (
 	"github.com/sheryarbutt/lmmtfy/pkg/image"
 	"github.com/sheryarbutt/lmmtfy/pkg/registry"
 	"github.com/sheryarbutt/lmmtfy/pkg/runner"
+	"github.com/sheryarbutt/lmmtfy/pkg/tree"
 	"github.com/sirupsen/logrus"
 )
 
@@ -914,4 +915,130 @@ func (f *failingMirrorer) MirrorRefs(ctx context.Context, refs []*image.ImageRef
 		return targets, fmt.Errorf("failed to mirror 1 of %d image(s): image %s: manifest unknown", len(refs), f.failFor)
 	}
 	return targets, nil
+}
+
+func TestTreeRecordsWhatWasMirrored(t *testing.T) {
+	sim := &helmSim{t: t, charts: dependentCharts()}
+	m, _, _ := newTestManager(t, sim, Options{
+		ChartRegistry:  "oci://registry.internal/charts",
+		DependencyMode: DependencyModeBundled,
+	})
+
+	if _, err := m.MirrorChart(context.Background(), ChartSpec{
+		Name: "appchart", Repository: "https://charts.example.com", Version: "2.1.0",
+	}); err != nil {
+		t.Fatalf("MirrorChart failed: %v", err)
+	}
+
+	trees := m.Trees()
+	if len(trees) != 1 {
+		t.Fatalf("expected 1 tree, got %d", len(trees))
+	}
+
+	var b strings.Builder
+	if err := tree.Render(&b, trees, tree.Options{}); err != nil {
+		t.Fatalf("Render failed: %v", err)
+	}
+	rendered := b.String()
+
+	for _, want := range []string{
+		// The requested chart, published, with where it went.
+		"[chart] appchart 2.1.0 → oci://registry.internal/charts (mirrored)",
+		// Its vendored dependency, which travels inside it.
+		"↳ [chart] libchart 1.0.0 (bundled into parent)",
+		// An image of each, with where it was copied to.
+		"quay.io/example/app:v1 → registry.internal/mirror/app:v1",
+		"quay.io/example/lib:v2 → registry.internal/mirror/lib:v2",
+	} {
+		if !strings.Contains(rendered, want) {
+			t.Errorf("tree is missing %q:\n%s", want, rendered)
+		}
+	}
+}
+
+func TestTreeRecordsAFailedChartAndItsFailedImage(t *testing.T) {
+	// A chart that fails still appears, with the part of its tree that was built
+	// before it did, so the summary shows which image is missing.
+	sim := &helmSim{t: t, charts: dependentCharts()}
+	m, _, _ := newTestManager(t, sim, Options{ChartRegistry: "oci://registry.internal/charts"})
+	m.imageMirrorer = &failingMirrorer{failFor: "quay.io/example/app:v1"}
+
+	if _, err := m.MirrorChart(context.Background(), ChartSpec{
+		Name: "appchart", Repository: "https://charts.example.com", Version: "2.1.0",
+	}); err == nil {
+		t.Fatal("expected the chart to fail")
+	}
+
+	var b strings.Builder
+	if err := tree.Render(&b, m.Trees(), tree.Options{}); err != nil {
+		t.Fatalf("Render failed: %v", err)
+	}
+	rendered := b.String()
+
+	if !strings.Contains(rendered, "quay.io/example/app:v1 (failed)") {
+		t.Errorf("the failed image should be marked:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "[chart] appchart 2.1.0 (failed:") {
+		t.Errorf("the chart should be marked failed:\n%s", rendered)
+	}
+	if counts := tree.Tally(m.Trees()); counts.FailedCharts != 1 || counts.FailedImages != 1 {
+		t.Errorf("failures = %d charts, %d images; want one of each",
+			counts.FailedCharts, counts.FailedImages)
+	}
+}
+
+func TestTreeRecordsDependenciesPublishedSeparately(t *testing.T) {
+	// In recursive mode a dependency is published in its own right, so it is not
+	// reported as bundled, and it appears once rather than twice.
+	sim := &helmSim{t: t, charts: dependentCharts()}
+	m, _, _ := newTestManager(t, sim, Options{
+		ChartRegistry:  "oci://registry.internal/charts",
+		DependencyMode: DependencyModeRecursive,
+	})
+
+	if _, err := m.MirrorChart(context.Background(), ChartSpec{
+		Name: "appchart", Repository: "https://charts.example.com", Version: "2.1.0",
+	}); err != nil {
+		t.Fatalf("MirrorChart failed: %v", err)
+	}
+
+	var b strings.Builder
+	if err := tree.Render(&b, m.Trees(), tree.Options{}); err != nil {
+		t.Fatalf("Render failed: %v", err)
+	}
+	rendered := b.String()
+
+	if strings.Contains(rendered, "libchart 1.0.0 (bundled into parent)") {
+		t.Errorf("a separately published dependency should not read as bundled:\n%s", rendered)
+	}
+	if got := strings.Count(rendered, "[chart] libchart"); got != 1 {
+		t.Errorf("libchart should appear once, got %d:\n%s", got, rendered)
+	}
+	if !strings.Contains(rendered, "[chart] libchart 1.0.0 → oci://registry.internal/charts (mirrored)") {
+		t.Errorf("the dependency should report where it was published:\n%s", rendered)
+	}
+}
+
+func TestTreeMarksDryRunAsPlanned(t *testing.T) {
+	sim := &helmSim{t: t, charts: map[string]chartFixture{
+		"appchart": {chartYAML: simpleChartYAML, values: simpleValues},
+	}}
+	m, _, _ := newTestManager(t, sim, Options{
+		ChartRegistry: "oci://registry.internal/charts",
+		DryRun:        true,
+	})
+
+	if _, err := m.MirrorChart(context.Background(), ChartSpec{
+		Name: "appchart", Repository: "https://charts.example.com", Version: "2.1.0",
+	}); err != nil {
+		t.Fatalf("MirrorChart failed: %v", err)
+	}
+
+	var b strings.Builder
+	if err := tree.Render(&b, m.Trees(), tree.Options{}); err != nil {
+		t.Fatalf("Render failed: %v", err)
+	}
+	if !strings.Contains(b.String(), "(would mirror)") {
+		t.Errorf("a dry run should be reported as planned:\n%s", b.String())
+	}
 }

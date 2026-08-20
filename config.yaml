@@ -12,7 +12,7 @@ images:
   - source: quay.io/prometheus/prometheus:v2.48.0
 
 target:
-  containerRegistry: docker.io/sheryarbutt
+  containerRegistry: quay.io/sheryar_butt
   chartRegistry: oci://quay.io/sheryar_butt/charts
 
 # Every option below has a working default and may be omitted.

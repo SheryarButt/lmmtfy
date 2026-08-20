@@ -13,6 +13,7 @@ import (
 	"github.com/sheryarbutt/lmmtfy/pkg/diag"
 	"github.com/sheryarbutt/lmmtfy/pkg/helm"
 	"github.com/sheryarbutt/lmmtfy/pkg/image"
+	"github.com/sheryarbutt/lmmtfy/pkg/tree"
 	"github.com/sirupsen/logrus"
 )
 
@@ -26,6 +27,8 @@ type Mirrorer struct {
 	// created, and so may be removed when the run finishes. A directory the user
 	// named is never deleted.
 	ephemeral bool
+	// trees records what the run touched, for the closing summary.
+	trees []*tree.Node
 	// now supplies the timestamp used to name temporary directories.
 	now func() time.Time
 }
@@ -91,6 +94,8 @@ func (m *Mirrorer) MirrorAll() error {
 		failures = append(failures, err)
 	}
 
+	m.printSummary()
+
 	if m.dryRun {
 		logrus.Info("Dry run complete: nothing was pushed")
 	}
@@ -145,6 +150,59 @@ func indent(text, prefix string) string {
 	return strings.Join(lines, "\n")
 }
 
+// printSummary writes what the run mirrored as a tree.
+//
+// It goes to stdout rather than the log: it is the result of the run, not a
+// record of its progress, and belongs somewhere it can be piped or read on its
+// own. Nothing is printed when there is nothing to show.
+func (m *Mirrorer) printSummary() {
+	if len(m.trees) == 0 {
+		return
+	}
+
+	counts := tree.Tally(m.trees)
+
+	// The heading says what was attempted rather than what succeeded, since
+	// claiming success above a tree that reports failures would contradict it.
+	verb := "Mirrored"
+	switch {
+	case counts.Failed() > 0:
+		verb = "Attempted"
+	case m.dryRun:
+		verb = "Would mirror"
+	}
+
+	fmt.Println()
+	fmt.Printf("%s %s and %s:\n\n", verb,
+		plural(counts.Charts, "chart", "charts"), plural(counts.Distinct, "image", "images"))
+
+	if err := tree.Render(os.Stdout, m.trees, tree.Options{}); err != nil {
+		logrus.Warnf("could not write the summary: %v", err)
+		return
+	}
+
+	if counts.Failed() == 0 {
+		return
+	}
+
+	var parts []string
+	if counts.FailedImages > 0 {
+		parts = append(parts, plural(counts.FailedImages, "image", "images")+" could not be copied")
+	}
+	if counts.FailedCharts > 0 {
+		parts = append(parts, plural(counts.FailedCharts, "chart", "charts")+" not published")
+	}
+	fmt.Printf("\n%s.\n", strings.Join(parts, ", and "))
+}
+
+// plural renders a count with the right form of its noun.
+func plural(n int, singular, pluralForm string) string {
+	if n == 1 {
+		return "1 " + singular
+	}
+	return fmt.Sprintf("%d %s", n, pluralForm)
+}
+
 // prepareWorkDir resolves and creates the working directory.
 func (m *Mirrorer) prepareWorkDir() error {
 	m.workDir = m.outputDir
@@ -172,6 +230,24 @@ func (m *Mirrorer) mirrorStandaloneImages(ctx context.Context, imageMirrorer *im
 	}
 
 	mirrored, err := imageMirrorer.MirrorImages(ctx, images)
+
+	// Standalone images belong to no chart, so they are gathered under a heading
+	// of their own to keep them in the summary.
+	root := tree.Group("Images requested on their own")
+	for _, source := range images {
+		node := root.Add(tree.Image(source))
+		if target, ok := mirrored[source]; ok {
+			status := tree.StatusMirrored
+			if m.dryRun {
+				status = tree.StatusPlanned
+			}
+			node.With(status, target)
+			continue
+		}
+		node.Failed("")
+	}
+	m.trees = append(m.trees, root)
+
 	if err != nil {
 		return err
 	}
@@ -234,6 +310,8 @@ func (m *Mirrorer) mirrorCharts(ctx context.Context, imageMirrorer *image.Mirror
 			logrus.Infof("Completed chart %s:%s", meta.Name, meta.Version)
 		}
 	}
+
+	m.trees = append(m.trees, manager.Trees()...)
 
 	logrus.Infof("Charts: %d of %d published", mirrored, total)
 	if len(failures) > 0 {

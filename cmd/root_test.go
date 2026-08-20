@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"os"
 	"strings"
 	"testing"
 )
@@ -234,4 +235,81 @@ func resetFlags() {
 	logLevel = "info"
 	plainHTTPRegistries = nil
 	insecureTLSRegistries = nil
+	withImages = false
+}
+
+func TestPlural(t *testing.T) {
+	for _, tt := range []struct {
+		n              int
+		singular, many string
+		want           string
+	}{
+		{1, "dependency", "dependencies", "1 dependency"},
+		{0, "dependency", "dependencies", "0 dependencies"},
+		{4, "dependency", "dependencies", "4 dependencies"},
+		{1, "image", "images", "1 image"},
+		{8, "image", "images", "8 images"},
+	} {
+		if got := plural(tt.n, tt.singular, tt.many); got != tt.want {
+			t.Errorf("plural(%d, %q, %q) = %q, want %q", tt.n, tt.singular, tt.many, got, tt.want)
+		}
+	}
+}
+
+func TestDependencyTreeCommandIsRegistered(t *testing.T) {
+	// The command is reachable under its name and its aliases.
+	for _, name := range []string{"dependency-tree", "tree", "deps"} {
+		cmd, _, err := rootCmd.Find([]string{name})
+		if err != nil {
+			t.Errorf("Find(%q) failed: %v", name, err)
+			continue
+		}
+		if cmd.Name() != "dependency-tree" {
+			t.Errorf("%q resolved to %q", name, cmd.Name())
+		}
+	}
+}
+
+func TestDependencyTreeRequiresExactlyOneChart(t *testing.T) {
+	if err := treeCmd.Args(treeCmd, []string{}); err == nil {
+		t.Error("expected an error with no chart named")
+	}
+	if err := treeCmd.Args(treeCmd, []string{"a", "b"}); err == nil {
+		t.Error("expected an error with two charts named")
+	}
+	if err := treeCmd.Args(treeCmd, []string{"cortex"}); err != nil {
+		t.Errorf("one chart should be accepted: %v", err)
+	}
+}
+
+func TestInspectionWorkDirKeepsADirectoryTheUserNamed(t *testing.T) {
+	t.Cleanup(resetFlags)
+
+	// A directory the user asked for holds the downloaded charts afterwards.
+	outputDir = t.TempDir()
+	dir, cleanup, err := inspectionWorkDir()
+	if err != nil {
+		t.Fatalf("inspectionWorkDir failed: %v", err)
+	}
+	cleanup()
+	if dir != outputDir {
+		t.Errorf("dir = %q, want %q", dir, outputDir)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Errorf("a directory the user named should survive: %v", err)
+	}
+
+	// Without one, a temporary directory is used and removed.
+	outputDir = ""
+	dir, cleanup, err = inspectionWorkDir()
+	if err != nil {
+		t.Fatalf("inspectionWorkDir failed: %v", err)
+	}
+	if _, err := os.Stat(dir); err != nil {
+		t.Fatalf("the temporary directory should exist: %v", err)
+	}
+	cleanup()
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Errorf("the temporary directory should be removed")
+	}
 }

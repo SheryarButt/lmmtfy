@@ -17,6 +17,8 @@ A Go-native tool for mirroring Helm charts and container images to private regis
 - **Concurrent processing** for faster mirroring operations
 - **Keeps going after a failure**, mirroring everything it can and reporting
   every problem at the end
+- **Dependency tree summary** of everything a run touched, and a
+  `dependency-tree` command to inspect a chart without mirroring it
 - **OCI registry support** for both charts and images
 
 ## Prerequisites
@@ -297,6 +299,13 @@ lmmtfy --image nginx:latest \
 | `--output-dir` | Where to write rewritten charts and packaged archives; kept after the run |
 | `--log-level` | `debug`, `info` (default), `warn` or `error` |
 
+### Commands
+
+| Command | Description |
+| --- | --- |
+| `lmmtfy` | Mirror the charts and images named by a config file or by flags |
+| `lmmtfy dependency-tree CHART` | Print a chart's dependency tree without mirroring anything. Accepts `--chart-repo`, `--chart-version`, `--with-images`, and the registry transport flags. Aliases: `tree`, `deps` |
+
 ### Dry Run
 
 `--dry-run` skips only the pushing. Charts are really pulled, rendered, and
@@ -390,6 +399,7 @@ lmmtfy/
 │   ├── mirror/            # Main mirroring orchestrator
 │   ├── registry/          # Per-registry transport settings
 │   ├── runner/            # External command execution, and its test double
+│   ├── tree/              # The dependency tree model and its rendering
 │   └── yamledit/          # In-place YAML edits that preserve formatting
 ├── .github/workflows/     # CI/CD workflows
 ├── main.go               # Application entry point
@@ -401,6 +411,92 @@ Charts and values files are edited by locating the individual scalars to change
 and splicing them into the original text, rather than by re-serializing the
 document. Re-serializing would reindent files and drop blank lines, and would
 silently discard any Chart.yaml field the tool does not model.
+
+## Dependency Trees
+
+### After a run
+
+A run ends by printing what it touched, so the whole thing can be taken in at a
+glance. Charts nest under the charts that depend on them, and images under the
+chart that references them:
+
+```
+Mirrored 3 charts and 6 images:
+
+Images requested on their own:
+↳ [image] velero/velero:v1.13.0 → my-registry.com/mirrors/velero:v1.13.0
+
+[chart] cortex 2.1.0 → oci://my-registry.com/helm-charts (mirrored)
+↳ [chart] memcached 6.3.12 (bundled into parent)
+    ↳ [chart] common 2.2.4 (bundled into parent)
+    ↳ [image] quay.io/.../memcached:1.6.19-debian-11-r0 → my-registry.com/mirrors/memcached:1.6.19-debian-11-r0
+↳ [image] docker.io/library/nginx:1.23 → my-registry.com/mirrors/nginx:1.23
+↳ [image] quay.io/cortexproject/cortex:v1.14.1 → my-registry.com/mirrors/cortex:v1.14.1
+```
+
+Anything that failed is marked in place, so a partial run shows exactly what is
+missing rather than only that something is:
+
+```
+Attempted 1 chart and 2 images:
+
+[chart] bad 1.0.0 (failed: 1 of 2 images could not be copied)
+↳ [image] docker.io/bitnami/bitnami-shell:11-debian-11-r95 (failed)
+↳ [image] docker.io/library/alpine:3.19 → my-registry.com/mirrors/alpine:3.19
+
+1 image could not be copied, and 1 chart not published.
+```
+
+The summary goes to standard output while progress goes to the log, so it can be
+captured on its own:
+
+```bash
+lmmtfy --config config.yaml > mirrored.txt
+```
+
+### Before a run
+
+`dependency-tree` reports the same structure without mirroring anything, so a
+chart can be sized up first. It needs no target registry:
+
+```bash
+# Structure only
+lmmtfy dependency-tree oci://quay.io/kubermatic-mirror/helm-charts/cortex \
+       --chart-version 2.1.0
+
+# With the images each chart references
+lmmtfy dependency-tree prometheus \
+       --chart-repo https://prometheus-community.github.io/helm-charts \
+       --chart-version 25.8.0 --with-images
+```
+
+```
+prometheus 25.8.0: 4 dependencies, 8 images
+
+[chart] prometheus 25.8.0
+↳ [chart] alertmanager 1.7.0
+    ↳ [image] quay.io/prometheus-operator/prometheus-config-reloader:v0.67.0
+    ↳ [image] quay.io/prometheus/alertmanager:v0.26.0
+↳ [chart] kube-state-metrics 5.15.2
+    ↳ [image] quay.io/brancz/kube-rbac-proxy:v0.14.0
+    ↳ [image] registry.k8s.io/kube-state-metrics/kube-state-metrics:v2.10.1
+↳ [chart] prometheus-node-exporter 4.24.0
+    ↳ [image] quay.io/brancz/kube-rbac-proxy:v0.15.0
+    ↳ [image] quay.io/prometheus/node-exporter:v1.7.0
+↳ [chart] prometheus-pushgateway 2.4.2
+    ↳ [image] quay.io/prometheus/pushgateway:v1.6.2
+↳ [image] quay.io/prometheus-operator/prometheus-config-reloader:v0.67.0
+↳ [image] quay.io/prometheus/prometheus:v2.48.0
+```
+
+`tree` and `deps` are accepted as shorthands. A dependency declared in
+Chart.yaml but not vendored under `charts/` is marked as such, since it is
+fetched at install time rather than travelling with the chart. Image counts are
+of distinct images: one referenced by several charts is copied once, so it counts
+once.
+
+Downloaded charts are removed afterwards unless `--output-dir` names somewhere to
+keep them.
 
 ## Examples
 

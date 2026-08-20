@@ -3,6 +3,8 @@ package image
 import (
 	"context"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -10,7 +12,14 @@ import (
 
 	"github.com/sheryarbutt/lmmtfy/pkg/registry"
 	"github.com/sheryarbutt/lmmtfy/pkg/runner"
+	"github.com/sirupsen/logrus"
 )
+
+// TestMain silences progress logging so the test output stays readable.
+func TestMain(m *testing.M) {
+	logrus.SetOutput(io.Discard)
+	os.Exit(m.Run())
+}
 
 func newTestMirrorer(t *testing.T, fake *runner.Fake, opts Options) *Mirrorer {
 	t.Helper()
@@ -170,7 +179,7 @@ func TestMirrorRefsReportsEveryFailureAndKeepsSuccesses(t *testing.T) {
 	if err == nil {
 		t.Fatal("expected an error")
 	}
-	if !strings.Contains(err.Error(), "failed to mirror 2 of 3") {
+	if !strings.Contains(err.Error(), "2 of 3 images could not be copied") {
 		t.Errorf("error should count every failure: %v", err)
 	}
 	if !strings.Contains(err.Error(), "example/broken:v1") {

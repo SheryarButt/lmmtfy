@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/sheryarbutt/lmmtfy/pkg/diag"
 	"github.com/sheryarbutt/lmmtfy/pkg/image"
 	"github.com/sheryarbutt/lmmtfy/pkg/registry"
 	"github.com/sheryarbutt/lmmtfy/pkg/runner"
@@ -198,18 +199,18 @@ func (m *Manager) mirrorChart(ctx context.Context, spec ChartSpec, depth int) (*
 	rendered := m.renderedImages(ctx, chartDir)
 
 	if err := m.mirrorChartImages(ctx, chartDir, meta, rendered); err != nil {
-		return nil, fmt.Errorf("chart %s:%s: %w", meta.Name, meta.Version, err)
+		return nil, err
 	}
 
 	// Vendored subcharts carry their own images, and they take precedence over
 	// Chart.yaml at install time, so their values are rewritten in both modes.
 	if err := m.mirrorVendoredSubcharts(ctx, chartDir, rendered); err != nil {
-		return nil, fmt.Errorf("chart %s:%s: %w", meta.Name, meta.Version, err)
+		return nil, err
 	}
 
 	if m.depMode == DependencyModeRecursive {
 		if err := m.publishDependencies(ctx, chartDir, meta, depth); err != nil {
-			return nil, fmt.Errorf("chart %s:%s: %w", meta.Name, meta.Version, err)
+			return nil, err
 		}
 	}
 
@@ -250,7 +251,7 @@ func (m *Manager) pull(ctx context.Context, spec ChartSpec) (string, error) {
 	}
 
 	if _, err := m.runner.Run(ctx, "helm", m.pullArgs(spec, dest)...); err != nil {
-		return "", fmt.Errorf("helm pull %s failed: %w", spec, err)
+		return "", explainHelm("download chart "+spec.String(), spec.Repository, err)
 	}
 
 	dir, err := soleChartDir(dest)
@@ -384,7 +385,7 @@ func (m *Manager) mirrorVendoredSubcharts(ctx context.Context, chartDir string, 
 			return err
 		}
 		if err := m.mirrorChartImages(ctx, dir, meta, rendered); err != nil {
-			return fmt.Errorf("subchart %s: %w", meta.Name, err)
+			return fmt.Errorf("in its subchart %s, %w", meta.Name, err)
 		}
 		if err := m.mirrorVendoredSubcharts(ctx, dir, rendered); err != nil {
 			return err
@@ -500,7 +501,7 @@ func (m *Manager) refreshVendoredDependencies(ctx context.Context, chartDir stri
 // packageChart packages a chart directory into a .tgz.
 func (m *Manager) packageChart(ctx context.Context, chartDir string, meta *Metadata) (string, error) {
 	if _, err := m.runner.Run(ctx, "helm", "package", chartDir, "--destination", m.packageDir); err != nil {
-		return "", fmt.Errorf("helm package %s failed: %w", meta.Name, err)
+		return "", explainHelm("package chart "+meta.Name, "", err)
 	}
 
 	packagePath := filepath.Join(m.packageDir, fmt.Sprintf("%s-%s.tgz", meta.Name, meta.Version))
@@ -528,10 +529,26 @@ func (m *Manager) pushChart(ctx context.Context, packagePath string, meta *Metad
 
 	args := append([]string{"push", packagePath, m.chartRegistry}, m.policy.HelmFlags(m.chartRegistry)...)
 	if _, err := m.runner.Run(ctx, "helm", args...); err != nil {
-		return fmt.Errorf("helm push %s:%s failed: %w", meta.Name, meta.Version, err)
+		return explainHelm(fmt.Sprintf("publish chart %s:%s to %s", meta.Name, meta.Version, m.chartRegistry),
+			m.chartRegistry, err)
 	}
 	logrus.Infof("Pushed chart %s:%s to %s", meta.Name, meta.Version, m.chartRegistry)
 	return nil
+}
+
+// explainHelm turns a helm failure into a sentence describing what could not be
+// done and why, and records helm's full output at debug level.
+//
+// what completes "could not <what>". ref is the registry involved, used to name
+// the host in any hint, and may be empty.
+func explainHelm(what, ref string, err error) error {
+	diag.LogLines(logrus.DebugLevel, "could not "+what+":", runner.Detail(err))
+
+	output := runner.Output(err)
+	if output == "" {
+		output = err.Error()
+	}
+	return fmt.Errorf("could not %s: %s", what, diag.Explain(output, ref))
 }
 
 // sanitize makes a string safe to use as a path component.

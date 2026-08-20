@@ -6,6 +6,7 @@ import (
 	"compress/gzip"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,7 +15,15 @@ import (
 	"github.com/sheryarbutt/lmmtfy/pkg/image"
 	"github.com/sheryarbutt/lmmtfy/pkg/registry"
 	"github.com/sheryarbutt/lmmtfy/pkg/runner"
+	"github.com/sirupsen/logrus"
 )
+
+// TestMain silences progress logging, which would otherwise bury the test
+// output of every package under the logs of the code being exercised.
+func TestMain(m *testing.M) {
+	logrus.SetOutput(io.Discard)
+	os.Exit(m.Run())
+}
 
 // fakeMirrorer records the images it was asked to mirror and maps each onto a
 // target registry the way the real mirrorer does.
@@ -740,8 +749,9 @@ func TestPullFailureIsReported(t *testing.T) {
 	_, err := m.MirrorChart(context.Background(), ChartSpec{
 		Name: "missing", Repository: "https://charts.example.com", Version: "1.0.0",
 	})
-	if err == nil || !strings.Contains(err.Error(), "helm pull") {
-		t.Errorf("expected a pull failure, got %v", err)
+	// The message says what could not be done and why, not which command ran.
+	if err == nil || !strings.Contains(err.Error(), "could not download chart missing:1.0.0") {
+		t.Errorf("expected a download failure naming the chart, got %v", err)
 	}
 }
 

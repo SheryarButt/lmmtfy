@@ -318,14 +318,24 @@ never deleted. Without it, a temporary directory is used and removed afterwards.
 A single unavailable image does not cost a whole run. Images are all attempted
 and their failures reported together, and a chart that fails does not stop the
 charts after it. The run ends with a summary and a non-zero exit status listing
-everything that failed:
+everything that failed.
+
+Failures are reported in terms of what could not be done and what to try, rather
+than by quoting the tool that failed:
 
 ```
-level=error msg="Chart cortex:2.1.0 was not published: ... requested access to the resource is denied"
-level=info  msg="Completed chart prometheus:25.8.0"
-level=info  msg="Charts: 1 of 2 published"
-Error: 1 of 2 chart(s) failed: ...
+Error: chart cortex:2.1.0 was not published, because in its subchart memcached,
+1 of 3 images could not be copied:
+  - docker.io/bitnami/bitnami-shell:11-debian-11-r95: access was denied. The
+    image may have been withdrawn upstream, or it is private. If it is private,
+    log in with: docker login docker.io
+
+Re-run with --log-level debug to see the full output from helm and skopeo.
 ```
+
+The output of helm, skopeo and docker is recorded at debug level, together with
+the exact command that produced it, so `--log-level debug` shows everything
+without that detail crowding a normal run.
 
 A chart is only published once every image it references has been mirrored.
 Publishing it otherwise would produce a chart pointing at images that are not in
@@ -374,6 +384,7 @@ lmmtfy/
 ├── cmd/                    # CLI commands
 ├── pkg/
 │   ├── config/            # Configuration handling
+│   ├── diag/              # Turns tool failures into actionable explanations
 │   ├── helm/              # Chart pulling, dependencies, packaging, pushing
 │   ├── image/             # Image parsing, detection and mirroring
 │   ├── mirror/            # Main mirroring orchestrator

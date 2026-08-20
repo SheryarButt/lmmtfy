@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/sheryarbutt/lmmtfy/pkg/diag"
 	"github.com/sheryarbutt/lmmtfy/pkg/registry"
 	"github.com/sheryarbutt/lmmtfy/pkg/runner"
 	"github.com/sirupsen/logrus"
@@ -160,7 +161,7 @@ func (m *Mirrorer) MirrorRefs(ctx context.Context, refs []*ImageReference) (map[
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
-				errs = append(errs, fmt.Errorf("image %s: %w", ref.String(), err))
+				errs = append(errs, fmt.Errorf("%s: %w", ref.String(), err))
 				return
 			}
 			results[ref.String()] = target
@@ -172,8 +173,8 @@ func (m *Mirrorer) MirrorRefs(ctx context.Context, refs []*ImageReference) (map[
 	if len(errs) > 0 {
 		// Sort so the report is stable regardless of completion order.
 		sort.Slice(errs, func(i, j int) bool { return errs[i].Error() < errs[j].Error() })
-		return results, fmt.Errorf("failed to mirror %d of %d image(s): %w",
-			len(errs), len(unique), errors.Join(errs...))
+		return results, fmt.Errorf("%s could not be copied:\n%w",
+			describeFailedCount(len(errs), len(unique)), indentErrors(errs))
 	}
 	return results, nil
 }
@@ -296,9 +297,8 @@ func (m *Mirrorer) copyWithSkopeo(ctx context.Context, source, target string) er
 	}
 	args = append(args, "docker://"+source, "docker://"+target)
 
-	_, err := m.runner.Run(ctx, "skopeo", args...)
-	if err != nil {
-		return fmt.Errorf("skopeo copy failed: %w", err)
+	if _, err := m.runner.Run(ctx, "skopeo", args...); err != nil {
+		return explainCopy(source, target, err)
 	}
 	return nil
 }
@@ -312,15 +312,67 @@ func (m *Mirrorer) copyWithDocker(ctx context.Context, source, target string) er
 			"daemon's insecure-registries configuration")
 	}
 	if _, err := m.runner.Run(ctx, "docker", "pull", source); err != nil {
-		return fmt.Errorf("docker pull failed: %w", err)
+		return explainCopy(source, target, err)
 	}
 	if _, err := m.runner.Run(ctx, "docker", "tag", source, target); err != nil {
-		return fmt.Errorf("docker tag failed: %w", err)
+		return explainCopy(source, target, err)
 	}
 	if _, err := m.runner.Run(ctx, "docker", "push", target); err != nil {
-		return fmt.Errorf("docker push failed: %w", err)
+		return explainCopy(source, target, err)
 	}
 	return nil
+}
+
+// explainCopy turns a copy failure into a sentence naming what went wrong, and
+// records the tool's full output at debug level.
+//
+// Whether the source or the target is at fault decides which registry a hint
+// should name, so the output is attributed to whichever reference it mentions.
+func explainCopy(source, target string, err error) error {
+	diag.LogLines(logrus.DebugLevel,
+		fmt.Sprintf("copying %s to %s failed:", source, target), runner.Detail(err))
+
+	output := runner.Output(err)
+	if output == "" {
+		output = err.Error()
+	}
+
+	ref := source
+	if aboutTarget(output, source, target) {
+		ref = target
+	}
+	return errors.New(diag.Explain(output, ref))
+}
+
+// aboutTarget reports whether output concerns the destination registry rather
+// than the source. Output naming only the target's host is about the target.
+func aboutTarget(output, source, target string) bool {
+	targetHost := registry.Host(target)
+	sourceHost := registry.Host(source)
+	if targetHost == "" || targetHost == sourceHost {
+		return false
+	}
+	lower := strings.ToLower(output)
+	return strings.Contains(lower, strings.ToLower(targetHost)) &&
+		!strings.Contains(lower, strings.ToLower(sourceHost))
+}
+
+// describeFailedCount phrases how many images of how many failed.
+func describeFailedCount(failed, total int) string {
+	if total == 1 {
+		return "the image"
+	}
+	return fmt.Sprintf("%d of %d images", failed, total)
+}
+
+// indentErrors joins failures one per line, indented, so a list of them reads
+// as a list rather than a run-on sentence.
+func indentErrors(errs []error) error {
+	lines := make([]string, 0, len(errs))
+	for _, err := range errs {
+		lines = append(lines, "  - "+err.Error())
+	}
+	return errors.New(strings.Join(lines, "\n"))
 }
 
 // collisionError describes source images that would overwrite one another.

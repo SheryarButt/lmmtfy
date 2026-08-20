@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/sheryarbutt/lmmtfy/pkg/config"
+	"github.com/sheryarbutt/lmmtfy/pkg/diag"
 	"github.com/sheryarbutt/lmmtfy/pkg/helm"
 	"github.com/sheryarbutt/lmmtfy/pkg/image"
 	"github.com/sirupsen/logrus"
@@ -81,7 +83,7 @@ func (m *Mirrorer) MirrorAll() error {
 	var failures []error
 
 	if err := m.mirrorStandaloneImages(ctx, imageMirrorer); err != nil {
-		logrus.Errorf("Some standalone images could not be mirrored: %v", err)
+		diag.LogLines(logrus.ErrorLevel, "Not every standalone image was mirrored:", err.Error())
 		failures = append(failures, fmt.Errorf("standalone images: %w", err))
 	}
 
@@ -97,9 +99,50 @@ func (m *Mirrorer) MirrorAll() error {
 	}
 
 	if len(failures) > 0 {
-		return errors.Join(failures...)
+		return &runFailure{problems: failures}
 	}
 	return nil
+}
+
+// runFailure reports everything that went wrong in a run.
+//
+// Failures are listed rather than nested into one sentence: a run can fail in
+// several unrelated places, and a chain of colons buries the last cause behind
+// the path taken to reach it.
+type runFailure struct {
+	problems []error
+}
+
+func (f *runFailure) Error() string {
+	var b strings.Builder
+
+	if len(f.problems) == 1 {
+		b.WriteString(f.problems[0].Error())
+	} else {
+		fmt.Fprintf(&b, "%d problems occurred:", len(f.problems))
+		for _, problem := range f.problems {
+			b.WriteString("\n")
+			b.WriteString(indent(problem.Error(), "  "))
+		}
+	}
+
+	// The cause is already summarised; the tool output behind it is a debug
+	// concern, so say where to find it rather than printing it here.
+	b.WriteString("\n\nRe-run with --log-level debug to see the full output from helm and skopeo.")
+	return b.String()
+}
+
+func (f *runFailure) Unwrap() []error { return f.problems }
+
+// indent prefixes every line, so nested detail stays visually nested.
+func indent(text, prefix string) string {
+	lines := strings.Split(text, "\n")
+	for i, line := range lines {
+		if line != "" {
+			lines[i] = prefix + line
+		}
+	}
+	return strings.Join(lines, "\n")
 }
 
 // prepareWorkDir resolves and creates the working directory.
@@ -183,10 +226,8 @@ func (m *Mirrorer) mirrorCharts(ctx context.Context, imageMirrorer *image.Mirror
 
 			meta, err := manager.MirrorChart(ctx, spec)
 			if err != nil {
-				// The manager's errors already name the chart, so they are
-				// collected as they are rather than prefixed again.
-				logrus.Errorf("Chart %s was not published: %v", describe(spec), err)
-				failures = append(failures, err)
+				diag.LogLines(logrus.ErrorLevel, fmt.Sprintf("Chart %s was not published:", describe(spec)), err.Error())
+				failures = append(failures, fmt.Errorf("chart %s was not published, because %w", describe(spec), err))
 				continue
 			}
 			mirrored++
@@ -196,7 +237,7 @@ func (m *Mirrorer) mirrorCharts(ctx context.Context, imageMirrorer *image.Mirror
 
 	logrus.Infof("Charts: %d of %d published", mirrored, total)
 	if len(failures) > 0 {
-		return fmt.Errorf("%d of %d chart(s) failed: %w", len(failures), total, errors.Join(failures...))
+		return errors.Join(failures...)
 	}
 	return nil
 }

@@ -5,9 +5,7 @@ package runner
 
 import (
 	"context"
-	"fmt"
 	"os/exec"
-	"strings"
 )
 
 // Runner executes external commands.
@@ -24,17 +22,19 @@ type Exec struct{}
 
 // Run executes the command and returns its combined output.
 //
-// On failure the output is folded into the error: helm and skopeo report the
-// actual cause there, while the process exit status alone says only that
-// something went wrong.
+// A failure is reported as a *CommandError, which carries the output separately
+// from its message. Tools such as helm and skopeo explain themselves in that
+// output, but it runs to many lines, so callers decide when to show it.
 func (Exec) Run(ctx context.Context, name string, args ...string) ([]byte, error) {
 	cmd := exec.CommandContext(ctx, name, args...)
 	output, err := cmd.CombinedOutput()
 	if err != nil {
-		if detail := strings.TrimSpace(string(output)); detail != "" {
-			return output, fmt.Errorf("%s: %s", err, detail)
+		return output, &CommandError{
+			Name:   name,
+			Args:   args,
+			Output: string(output),
+			Err:    err,
 		}
-		return output, err
 	}
 	return output, nil
 }
